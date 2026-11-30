@@ -7,6 +7,178 @@ from numba import njit, prange
 # Skimage
 from skimage.draw import ellipsoid
 
+#%% Numba kernels -------------------------------------------------------------
+
+# Method codes passed to the kernels
+_METHODS = {"mean": 0, "median": 1, "std": 2}
+
+@njit(cache=True, nogil=True)
+def _median_inplace(buf, n):
+
+    """ Median of buf[:n] using quickselect (buf is reordered in place) """
+
+    k = n // 2
+    lo, hi = 0, n - 1
+    while lo < hi:
+        pivot = buf[(lo + hi) // 2]
+        i, j = lo, hi
+        while i <= j:
+            while buf[i] < pivot: i += 1
+            while buf[j] > pivot: j -= 1
+            if i <= j:
+                tmp = buf[i]; buf[i] = buf[j]; buf[j] = tmp
+                i += 1; j -= 1
+        if k <= j:
+            hi = j
+        elif k >= i:
+            lo = i
+        else:
+            break
+    med = buf[k]
+    if n % 2 == 1:
+        return med
+    # Even count: buf[:k] <= buf[k], so the lower middle is max(buf[:k])
+    low = buf[0]
+    for i in range(1, k):
+        if buf[i] > low:
+            low = buf[i]
+    return (low + med) / 2
+
+@njit(cache=True, nogil=True)
+def _reduce(src, center, offsets, buf, method):
+
+    """ NaN-ignoring mean / median / std of src[center + offsets] """
+
+    n = 0
+    for k in range(offsets.size):
+        v = src[center + offsets[k]]
+        if v == v: # not NaN
+            buf[n] = v
+            n += 1
+    if n == 0:
+        return np.nan
+    if method == 1:
+        return _median_inplace(buf, n)
+    s = 0.0
+    for i in range(n):
+        s += buf[i]
+    mean = s / n
+    if method == 0:
+        return mean
+    ss = 0.0
+    for i in range(n):
+        d = buf[i] - mean
+        ss += d * d
+    return np.sqrt(ss / n)
+
+def _filt_impl(src, dst, shape, pads, offsets, method):
+
+    """ Filter all non-NaN pixels of src (flat, padded) into dst """
+
+    nZ, nY, nX = shape
+    pz, py, px = pads
+    PY = nY + 2 * py
+    PX = nX + 2 * px
+    for r in prange(nZ * nY):
+        z = r // nY
+        y = r - z * nY
+        buf = np.empty(offsets.size)
+        base = ((z + pz) * PY + (y + py)) * PX + px
+        for x in range(nX):
+            c = base + x
+            if src[c] == src[c]: # not NaN
+                dst[c] = _reduce(src, c, offsets, buf, method)
+
+def _targets_impl(src, targets, offsets, method, vals):
+
+    """ Compute filtered values of src (flat, padded) at target indices """
+
+    chunk = 4096
+    n = targets.size
+    for ci in prange((n + chunk - 1) // chunk):
+        buf = np.empty(offsets.size)
+        for i in range(ci * chunk, min(n, (ci + 1) * chunk)):
+            vals[i] = _reduce(src, targets[i], offsets, buf, method)
+
+# Parallel and serial versions (compiled once, cached on disk)
+_filt_par = njit(cache=True, nogil=True, parallel=True)(_filt_impl)
+_filt_ser = njit(cache=True, nogil=True)(_filt_impl)
+_targets_par = njit(cache=True, nogil=True, parallel=True)(_targets_impl)
+_targets_ser = njit(cache=True, nogil=True)(_targets_impl)
+
+#%% Helpers -------------------------------------------------------------------
+
+def _prepare(arr, mask, kernel_size, kernel_shape, filt_method):
+
+    """ Shared input handling for nan_filt() and nan_replace() """
+
+    if filt_method not in _METHODS:
+        raise ValueError(f"filt_method should be one of {list(_METHODS)}")
+
+    # Convert arr to float (copy) and add z dimension (if ndim == 2)
+    is2D = arr.ndim == 2
+    arr = arr.astype(float)
+    if is2D:
+        arr = arr[np.newaxis]
+
+    # Mask operations
+    if mask is not None:
+        mask = mask.astype(bool)
+        if mask.ndim == 2:
+            mask = mask[np.newaxis]
+        if mask.shape[1:] != arr.shape[1:] or \
+            mask.shape[0] not in (1, arr.shape[0]):
+            raise Exception('mask shape is not compatible with arr shape')
+        mask = np.broadcast_to(mask, arr.shape)
+
+    # Extract kernel_size variables
+    if isinstance(kernel_size, (int, np.integer)):
+        ks = [1 if is2D else kernel_size, kernel_size, kernel_size]
+    elif len(kernel_size) == 2:
+        ks = [1, kernel_size[0], kernel_size[1]]
+    elif len(kernel_size) == 3:
+        ks = list(kernel_size)
+    else:
+        raise ValueError("kernel_size should be an int or a tuple of 2 or 3 int")
+
+    # Round kernel_size variables to next odd integer
+    for i, ax in enumerate("zyx"):
+        if ks[i] % 2 == 0:
+            print(f'{ax} kernel size adjusted from {ks[i]} to {ks[i] + 1}')
+            ks[i] += 1
+    kz, ky, kx = ks
+    pads = (kz // 2, ky // 2, kx // 2)
+    pz, py, px = pads
+
+    # Define structuring element
+    if kernel_shape == 'cuboid':
+        strel = np.ones((kz, ky, kx), dtype=bool)
+    elif kernel_shape == 'ellipsoid':
+        if kz == 1:
+            strel = ellipsoid(1, py, px, spacing=(2, 1, 1))
+        else:
+            strel = ellipsoid(pz, py, px, spacing=(1, 1, 1))
+        strel = strel[1:-1, 1:-1, 1:-1].astype(bool)
+    else:
+        raise ValueError("kernel_shape should be 'cuboid' or 'ellipsoid'")
+
+    # Pad arr (NaN borders)
+    arr_pad = np.pad(arr, ((pz, pz), (py, py), (px, px)),
+                     constant_values=np.nan)
+
+    # Flat offsets (in padded arr) of the strel elements, in C order
+    PY, PX = arr_pad.shape[1], arr_pad.shape[2]
+    dz, dy, dx = np.nonzero(strel)
+    offsets = ((dz - pz) * PY + (dy - py)) * PX + (dx - px)
+    offsets = offsets.astype(np.int64)
+
+    return arr, mask, arr_pad, pads, offsets, _METHODS[filt_method]
+
+def _unpad(arr_pad, shape, pads):
+    pz, py, px = pads
+    nZ, nY, nX = shape
+    return arr_pad[pz:pz + nZ, py:py + nY, px:px + nX].squeeze()
+
 #%% Function: nan_filt() ------------------------------------------------------
 
 def nan_filt(
@@ -18,212 +190,63 @@ def nan_filt(
         iterations=1,
         parallel=True
         ):
-    
-    """ 
+
+    """
     Filter image ignoring NaNs.
-    
+
     Parameters
     ----------
     arr : 2D or 3D ndarray (float)
         Image to be filtered.
-        
+
     mask : 2D or 3D ndarray (bool)
         Only pixels within mask will be filtered.
-        
+
     kernel_size : int or tuple of int
         Filtering kernel size, should be odd.
         Use tuple of int to specify kernel sizes for each dimension.
-                
-    kernel_shape : int
+
+    kernel_shape : str
         Filtering kernel shape, 'cuboid' or 'ellipsoid'.
-        
+
     filt_method : str
         Filtering method, 'mean', 'median' or 'std'.
-        
+
     iterations : int
         Iterations of filtering process.
-        
+
     parallel : bool
         Use or not parallel processing.
-    
+
     Returns
-    -------  
+    -------
     arr_filt : 2D or 3D ndarray
         Processed image.
-    
+
     """
-    
-    # Nested functions --------------------------------------------------------
 
-    @njit(nogil=True, parallel=parallel)
-    def imfilt_mean(arr_pad):
+    arr, mask, arr_pad, pads, offsets, method = _prepare(
+        arr, mask, kernel_size, kernel_shape, filt_method)
 
-        arr_filt = arr_pad.copy()      
-    
-        for z in prange(arr.shape[0]):
-            for y in range(arr.shape[1]):
-                for x in range(arr.shape[2]):
-                    
-                    if ~np.isnan(arr[z,y,x]):
-      
-                        arr_filt[z+pad_z,y+pad_y,x+pad_x] = np.nanmean(
-                            arr_pad[
-                                z:z+kernel_size_z,
-                                y:y+kernel_size_y,
-                                x:x+kernel_size_x,
-                                ] * strel
-                            )            
-       
-        return arr_filt
-    
-    @njit(nogil=True, parallel=parallel)
-    def imfilt_median(arr_pad):
-
-        arr_filt = arr_pad.copy()      
-    
-        for z in prange(arr.shape[0]):
-            for y in range(arr.shape[1]):
-                for x in range(arr.shape[2]):
-                    
-                    if ~np.isnan(arr[z,y,x]):
-      
-                        arr_filt[z+pad_z,y+pad_y,x+pad_x] = np.nanmedian(
-                            arr_pad[
-                                z:z+kernel_size_z,
-                                y:y+kernel_size_y,
-                                x:x+kernel_size_x,
-                                ] * strel
-                            )            
-       
-        return arr_filt
-    
-    @njit(nogil=True, parallel=parallel)
-    def imfilt_std(arr_pad):
-
-        arr_filt = arr_pad.copy()      
-    
-        for z in prange(arr.shape[0]):
-            for y in range(arr.shape[1]):
-                for x in range(arr.shape[2]):
-                    
-                    if ~np.isnan(arr[z,y,x]):
-      
-                        arr_filt[z+pad_z,y+pad_y,x+pad_x] = np.nanstd(
-                            arr_pad[
-                                z:z+kernel_size_z,
-                                y:y+kernel_size_y,
-                                x:x+kernel_size_x,
-                                ] * strel
-                            )            
-       
-        return arr_filt
-
-    # Execute -----------------------------------------------------------------
-
-    # Warnings
-    warnings.filterwarnings(action="ignore", message="All-NaN slice encountered")
-    warnings.filterwarnings(action="ignore", message="Mean of empty slice")
-    
-    # Convert arr to float
-    arr = arr.astype(float)
-        
-    # Add z dimension (if ndim == 2) 
-    if arr.ndim == 2: 
-        arr = np.expand_dims(arr, 0) 
-    
-    # Mask operations
+    # Set "out of mask" pixels as NaNs
     if mask is not None:
-              
-        # Convert mask to bool
-        mask = mask.astype(bool)
-        
-        # Add z dimension (if ndim == 2) 
-        if mask.ndim == 2: 
-            mask = np.expand_dims(mask, 0)
-            
-        # Check mask and arr shape and match
-        if mask[0,...].shape != arr[0,...].shape:
-            raise Exception('mask shape is not compatible with arr shape')
-        elif mask.shape[0] != arr.shape[0] and mask.shape[0] != 1:
-            raise Exception('mask shape is not compatible with arr shape')
-        elif mask.shape[0] == 1:
-            mask = np.repeat(mask, arr.shape[0], axis=0)       
-    
-        # Set "out of mask" arr pixels as NaNs
-        arr[~mask] = np.nan
-        
-    # Extract kernel_size variables
-    if isinstance(kernel_size, int):
-        if arr.ndim == 2:
-            kernel_size_z = 1  
-            kernel_size_y = kernel_size
-            kernel_size_x = kernel_size       
-        elif arr.ndim == 3:
-            kernel_size_z = kernel_size
-            kernel_size_y = kernel_size
-            kernel_size_x = kernel_size         
-    elif len(kernel_size) == 2:
-        kernel_size_z = 1  
-        kernel_size_y = kernel_size[0]
-        kernel_size_x = kernel_size[1]  
-    elif len(kernel_size) == 3:
-        kernel_size_z = kernel_size[0]
-        kernel_size_y = kernel_size[1]
-        kernel_size_x = kernel_size[2]
-        
-    # Round kernel_size variables to next odd integer    
-    if kernel_size_z % 2 == 0:
-        print(f'z kernel size adjusted from {kernel_size_z} to {kernel_size_z + 1}')
-        kernel_size_z += 1     
-    if kernel_size_y % 2 == 0:
-        print(f'y kernel size adjusted from {kernel_size_y} to {kernel_size_y + 1}')
-        kernel_size_y += 1 
-    if kernel_size_x % 2 == 0:
-        print(f'x kernel size adjusted from {kernel_size_x} to {kernel_size_x + 1}')
-        kernel_size_x += 1     
-    if kernel_size_z == 1: parallel = False # deactivate parallel
-        
-    # Pad arr
-    pad_z = kernel_size_z//2
-    pad_y = kernel_size_y//2
-    pad_x = kernel_size_x//2
-    arr_pad = np.pad(arr, 
-        pad_width=((pad_z, pad_z), (pad_y, pad_y), (pad_x, pad_x)), 
-        constant_values=np.nan
-        )
-        
-    # Define structuring element
-    if kernel_shape == 'cuboid':
-        strel = np.ones(kernel_size)    
-    if kernel_shape == 'ellipsoid':
-        if kernel_size_z == 1:
-            strel = ellipsoid(1, pad_y, pad_x, spacing=(2, 1, 1))
-        else:    
-            strel = ellipsoid(pad_z, pad_y, pad_x, spacing=(1, 1, 1)) 
-        strel = strel[1:-1,1:-1,1:-1].astype('float')
-        strel[strel == 0] = np.nan
-    
-    # Filter arr
-    
-    filt = {
-        'mean': imfilt_mean, 
-        'median': imfilt_median, 
-        'std': imfilt_std, 
-        }
-    
+        pz, py, px = pads
+        nZ, nY, nX = arr.shape
+        arr_pad[pz:pz + nZ, py:py + nY, px:px + nX][~mask] = np.nan
+
+    # Filter (ping-pong between two buffers, NaN pixels never change)
+    kernel = _filt_par if parallel else _filt_ser
+    shape = np.array(arr.shape, dtype=np.int64)
+    pads_arr = np.array(pads, dtype=np.int64)
+    src = arr_pad.ravel()
+    dst = src.copy()
     for _ in range(iterations):
-        arr_filt = filt[filt_method](arr_pad)
-        arr_pad = arr_filt.copy()    
-        
-    # Unpad arr_filt
-    z_slice = slice(None) if kernel_size_z == 1 else slice(pad_z, -pad_z)
-    y_slice = slice(None) if kernel_size_y == 1 else slice(pad_y, -pad_y)
-    x_slice = slice(None) if kernel_size_x == 1 else slice(pad_x, -pad_x)
-    arr_filt = arr_filt[z_slice, y_slice, x_slice].squeeze()
+        kernel(src, dst, shape, pads_arr, offsets, method)
+        src, dst = dst, src
 
-    return arr_filt
+    return _unpad(src.reshape(arr_pad.shape), arr.shape, pads)
 
-#%% Function: nan_replace() ----------------------------------------------------
+#%% Function: nan_replace() ---------------------------------------------------
 
 def nan_replace(
         arr,
@@ -234,227 +257,93 @@ def nan_replace(
         iterations='inf',
         parallel=True
         ):
-    
-    """ 
-    Replace NaNs using filtering kernel.    
-    
-    The function iterates to replace NaNs connected to real numbers 
+
+    """
+    Replace NaNs using filtering kernel.
+
+    The function iterates to replace NaNs connected to real numbers
     until no more NaNs are found. A mask can be provided to select
     NaNs to be replaced.
-    
+
     Parameters
     ----------
     arr : 2D or 3D ndarray (float)
         Image to be filtered.
-        
+
     mask : 2D or 3D ndarray (bool)
         Only NaNs within mask will be replaced.
-        
+
     kernel_size : int or tuple of int
         Filtering kernel size, should be odd.
         Use tuple of int to specify kernel sizes for each dimension.
-                
-    kernel_shape : int
+
+    kernel_shape : str
         Filtering kernel shape, 'cuboid' or 'ellipsoid'.
-        
+
     filt_method : str
         Filtering method, 'mean', 'median' or 'std'.
-        
-    iterations : int
+
+    iterations : int or 'inf'
         Iterations of replacing process.
         Use 'inf' to replace all NaNs.
-        
+
     parallel : bool
         Use or not parallel processing.
-    
+
     Returns
-    -------  
+    -------
     arr_filt : 2D or 3D ndarray
         Processed image.
-    
+
     """
-    
-    # Nested functions --------------------------------------------------------
 
-    @njit(nogil=True, parallel=parallel)
-    def nan_replace_mean(arr_pad):
+    arr, mask, arr_pad, pads, offsets, method = _prepare(
+        arr, mask, kernel_size, kernel_shape, filt_method)
 
-        arr_filt = arr_pad.copy()        
-    
-        for z in prange(arr.shape[0]):
-            for y in range(arr.shape[1]):
-                for x in range(arr.shape[2]):
-                    
-                    if np.isnan(arr[z,y,x]) and mask[z,y,x] is True:
-      
-                        arr_filt[z+pad_z,y+pad_y,x+pad_x] = np.nanmean(
-                            arr_pad[
-                                z:z+kernel_size_z,
-                                y:y+kernel_size_y,
-                                x:x+kernel_size_x,
-                                ] * strel
-                            )
-            
-        return arr_filt
-    
-    @njit(nogil=True, parallel=parallel)
-    def nan_replace_median(arr_pad):
-
-        arr_filt = arr_pad.copy()        
-    
-        for z in prange(arr.shape[0]):
-            for y in range(arr.shape[1]):
-                for x in range(arr.shape[2]):
-                    
-                    if np.isnan(arr[z,y,x]) and mask[z,y,x] is True:
-      
-                        arr_filt[z+pad_z,y+pad_y,x+pad_x] = np.nanmedian(
-                            arr_pad[
-                                z:z+kernel_size_z,
-                                y:y+kernel_size_y,
-                                x:x+kernel_size_x,
-                                ] * strel
-                            )
-            
-        return arr_filt
-    
-    @njit(nogil=True, parallel=parallel)
-    def nan_replace_std(arr_pad):
-
-        arr_filt = arr_pad.copy()        
-    
-        for z in prange(arr.shape[0]):
-            for y in range(arr.shape[1]):
-                for x in range(arr.shape[2]):
-                    
-                    if np.isnan(arr[z,y,x]) and mask[z,y,x] is True:
-      
-                        arr_filt[z+pad_z,y+pad_y,x+pad_x] = np.nanstd(
-                            arr_pad[
-                                z:z+kernel_size_z,
-                                y:y+kernel_size_y,
-                                x:x+kernel_size_x,
-                                ] * strel
-                            )
-            
-        return arr_filt
-
-    # Execute -----------------------------------------------------------------
-
-    # Warnings
-    warnings.filterwarnings(action="ignore", message="All-NaN slice encountered")
-    warnings.filterwarnings(action="ignore", message="Mean of empty slice")
-    
-    # Convert arr to float
-    arr = arr.astype(float)
-        
-    # Add z dimension (if ndim == 2) 
-    if arr.ndim == 2: 
-        arr = np.expand_dims(arr, 0) 
-        
-    # Mask operations
+    # Flat indices (in padded arr) of the NaNs to be replaced
+    pz, py, px = pads
+    nZ, nY, nX = arr.shape
+    to_replace = np.isnan(arr)
     if mask is not None:
-              
-        # Convert mask to bool
-        mask = mask.astype(bool)
-        
-        # Add z dimension (if ndim == 2) 
-        if mask.ndim == 2: 
-            mask = np.expand_dims(mask, 0) 
-    
-        # Check mask and arr shape and match
-        if mask[0,...].shape != arr[0,...].shape:
-            raise Exception('mask shape is not compatible with arr shape')
-        elif mask.shape[0] != arr.shape[0] and mask.shape[0] != 1:
-            raise Exception('mask shape is not compatible with arr shape')
-        elif mask.shape[0] == 1:
-            mask = np.repeat(mask, arr.shape[0], axis=0)
-            
-    else:
-        
-        # Create a True mask (to run nested functions)
-        mask = np.full_like(arr, True, dtype=bool)
-            
-    # Extract kernel_size variables
-    if isinstance(kernel_size, int):
-        if arr.ndim == 2:
-            kernel_size_z = 1  
-            kernel_size_y = kernel_size
-            kernel_size_x = kernel_size       
-        elif arr.ndim == 3:
-            kernel_size_z = kernel_size
-            kernel_size_y = kernel_size
-            kernel_size_x = kernel_size         
-    elif len(kernel_size) == 2:
-        kernel_size_z = 1  
-        kernel_size_y = kernel_size[0]
-        kernel_size_x = kernel_size[1]  
-    elif len(kernel_size) == 3:
-        kernel_size_z = kernel_size[0]
-        kernel_size_y = kernel_size[1]
-        kernel_size_x = kernel_size[2]
-        
-    # Round kernel_size variables to next odd integer    
-    if kernel_size_z % 2 == 0:
-        print(f'z kernel size adjusted from {kernel_size_z} to {kernel_size_z + 1}')
-        kernel_size_z += 1     
-    if kernel_size_y % 2 == 0:
-        print(f'y kernel size adjusted from {kernel_size_y} to {kernel_size_y + 1}')
-        kernel_size_y += 1 
-    if kernel_size_x % 2 == 0:
-        print(f'x kernel size adjusted from {kernel_size_x} to {kernel_size_x + 1}')
-        kernel_size_x += 1     
-    if kernel_size_z == 1: parallel = False # deactivate parallel
-        
-    # Pad arr and mask
-    pad_z = kernel_size_z//2
-    pad_y = kernel_size_y//2
-    pad_x = kernel_size_x//2
-    pad_all = ((pad_z, pad_z), (pad_y, pad_y), (pad_x, pad_x))
-    arr_pad = np.pad(arr, pad_all, constant_values=np.nan) 
-    mask_pad = np.pad(mask, pad_all, constant_values=False) 
-    
-    # Define structuring element
-    if kernel_shape == 'cuboid':
-        strel = np.ones(kernel_size)    
-    if kernel_shape == 'ellipsoid':
-        if kernel_size_z == 1:
-            strel = ellipsoid(1, pad_y, pad_x, spacing=(2, 1, 1))
-        else:    
-            strel = ellipsoid(pad_z, pad_y, pad_x, spacing=(1, 1, 1)) 
-        strel = strel[1:-1,1:-1,1:-1].astype('float')
-        strel[strel == 0] = np.nan
-    
-    # Filter arr
-    
-    filt = {
-        'mean': nan_replace_mean, 
-        'median': nan_replace_median, 
-        'std': nan_replace_std, 
-        }
-    
-    if isinstance(iterations, int):
-    
-        for _ in range(iterations):                 
-            arr_filt = filt[filt_method](arr_pad)
-            arr_pad = arr_filt.copy()  
-            
-    elif iterations == 'inf':    
-        
-        nan_count = np.count_nonzero(np.isnan(arr_pad[mask_pad==True]))         
-        
-        while nan_count > 0:                
-            arr_filt = filt[filt_method](arr_pad)
-            arr_pad = arr_filt.copy()           
-            nan_count = np.count_nonzero(np.isnan(arr_pad[mask_pad==True]))  
-                
-    # Unpad arr_filt
-    z_slice = slice(None) if kernel_size_z == 1 else slice(pad_z, -pad_z)
-    y_slice = slice(None) if kernel_size_y == 1 else slice(pad_y, -pad_y)
-    x_slice = slice(None) if kernel_size_x == 1 else slice(pad_x, -pad_x)
-    arr_filt = arr_filt[z_slice, y_slice, x_slice].squeeze()
+        to_replace &= mask
+    z, y, x = np.nonzero(to_replace)
+    PY, PX = arr_pad.shape[1], arr_pad.shape[2]
+    targets = ((z + pz) * PY + (y + py)) * PX + (x + px)
+    targets = targets.astype(np.int64)
+    del z, y, x, to_replace
 
-    return arr_filt
+    if iterations == 'inf':
+        n_iter = np.inf
+    elif isinstance(iterations, (int, np.integer)):
+        n_iter = iterations
+    else:
+        raise ValueError("iterations should be an int or 'inf'")
+
+    # Replace
+    # At each iteration, all originally-NaN pixels (within mask) are
+    # recomputed from the current values, so already-replaced pixels keep
+    # being smoothed by their newly replaced neighbors.
+    kernel = _targets_par if parallel else _targets_ser
+    flat = arr_pad.ravel()
+    vals = np.empty(targets.size)
+    n_nan = targets.size
+    it = 0
+    while it < n_iter and targets.size > 0:
+        if iterations == 'inf' and n_nan == 0:
+            break
+        kernel(flat, targets, offsets, method, vals)
+        flat[targets] = vals
+        n_nan_new = np.count_nonzero(np.isnan(vals))
+        if iterations == 'inf' and n_nan_new > 0 and n_nan_new == n_nan:
+            warnings.warn(
+                f"{n_nan_new} NaN(s) could not be replaced "
+                "(not connected to any real value)"
+                )
+            break
+        n_nan = n_nan_new
+        it += 1
+
+    return _unpad(arr_pad, arr.shape, pads)
 
 #%% Execute -------------------------------------------------------------------
 
@@ -469,7 +358,7 @@ if __name__ == "__main__":
     # random_objects() --------------------------------------------------------
     
     random_objects_params = {
-        "shape"        : (64, 1024, 1024),
+        "shape"        : (32, 512, 512),
         "is3D"         : True,
         "output_type"  : "nan_objects",
         "n_objects"    : 64,
@@ -521,7 +410,7 @@ if __name__ == "__main__":
         "kernel_shape" : "ellipsoid",
         "filt_method"  : "mean",
         "iterations"   : "inf",
-        "parallel"     : True
+        "parallel"     : True,
         }
 
     t0 = time.time()
@@ -534,5 +423,6 @@ if __name__ == "__main__":
     
     # Display
     viewer = napari.Viewer()
+    viewer.add_image(arr)
     viewer.add_image(arr_filt)
 

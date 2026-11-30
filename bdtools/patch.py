@@ -2,299 +2,258 @@
 
 import numba
 import numpy as np
-
-# Scipy
 from scipy.ndimage import distance_transform_edt
 
-#%% Comments ------------------------------------------------------------------
+#%% Function(s) ---------------------------------------------------------------
 
-"""
-Important note : Multichannel is only supported for extract_patches.
-"""
+def get_dims(shape, multichannel=False):
 
-#%% Function: extract_patches() ---------------------------------------------------
+    """ Return (nS, nY, nX, nC) from 2D/3D/4D shape """
+
+    if len(shape) == 2:
+        return 1, shape[0], shape[1], 1
+    if len(shape) == 3:
+        if multichannel:
+            return 1, shape[0], shape[1], shape[2]
+        return shape[0], shape[1], shape[2], 1
+    if len(shape) == 4:
+        return tuple(shape)
+    raise ValueError(f"Unsupported number of dimensions ({len(shape)})")
+
+def get_grid(n, size, overlap):
+
+    """
+    Return patch origins along one axis + padding (before, after).
+
+    Use the minimum number of patches required to cover n pixels
+    (np.arange(0, n, step) can add a redundant last patch).
+
+    """
+
+    step = size - overlap
+    nP = max(1, int(np.ceil((n - size) / step)) + 1)
+    p0s = np.arange(nP) * step
+    pad = p0s[-1] + size - n
+    return p0s, pad // 2, (pad + 1) // 2
+
+def get_weights(size):
+
+    """ Return (size, size) weights (EDT to patch border + 1) """
+
+    edt = np.ones((size, size), dtype=np.float32)
+    edt[[0, -1], :] = 0
+    edt[:, [0, -1]] = 0
+    return (distance_transform_edt(edt) + 1).astype(np.float32)
+
+#%% Function : extract_patches() ----------------------------------------------
 
 def extract_patches(arr, size, overlap, multichannel=False):
-    
-    """ 
-    Extract patches from single/multichannel 2D/3D ndarray.    
-    
+
+    """
+    Extract patches from single/multichannel 2D/3D ndarray.
+
     For 3D array, patches are extracted from individual 2D slices defined along
     the first dimension. For multichannel array, channels must be defined along
-    the last dimension. If necessary, the input array is padded using 'reflect' 
+    the last dimension. If necessary, the input array is padded using 'reflect'
     padding mode.
-    
+
     Parameters
     ----------
-    arr : 2D or 3D ndarray
+    arr : 2D, 3D or 4D ndarray
         Array to be patched.
-        
+
     size : int
         Size of extracted patches.
-        
+
     overlap : int
         Overlap between patches (Must be between 0 and size - 1).
-    
+
     multichannel : bool
-        Define single or multichannel input array.
-                
+        Define single or multichannel input array (4D is always multichannel).
+
     Returns
-    -------  
+    -------
     patches : list of ndarrays
-        List containing extracted patches
-    
+        List containing extracted patches (views of the padded array).
+
     """
-        
+
+    if not 0 <= overlap < size:
+        raise ValueError(f"overlap must be in [0, size - 1], got {overlap}")
+
     # Get dimensions
-    if arr.ndim == 2: 
-        nS = 1
-        nY, nX = arr.shape 
-    if arr.ndim == 3:
-        if multichannel:
-            nY, nX, nC = arr.shape
-        else:
-            nS, nY, nX = arr.shape
-    if arr.ndim == 4:
-        nS, nY, nX, nC = arr.shape
-        
-    # Get variables
-    y0s = np.arange(0, nY, size - overlap)
-    x0s = np.arange(0, nX, size - overlap)
-    yMax = y0s[-1] + size
-    xMax = x0s[-1] + size
-    yPad = yMax - nY
-    xPad = xMax - nX
-    yPad1, yPad2 = yPad // 2, (yPad + 1) // 2
-    xPad1, xPad2 = xPad // 2, (xPad + 1) // 2
-    
-    # Pad array
-    if arr.ndim == 2:
-        arr_pad = np.pad(
-            arr, ((yPad1, yPad2), (xPad1, xPad2)), mode='reflect') 
-    if arr.ndim == 3:
-        if multichannel:
-            arr_pad = np.pad(
-                arr, ((yPad1, yPad2), (xPad1, xPad2), (0, 0)), mode='reflect')
-        else:
-            arr_pad = np.pad(
-                arr, ((0, 0), (yPad1, yPad2), (xPad1, xPad2)), mode='reflect')
-    if arr.ndim == 4:
-        arr_pad = np.pad(
-            arr, ((0, 0), (yPad1, yPad2), (xPad1, xPad2), (0, 0)), mode='reflect')
-        
+    multichannel = multichannel or arr.ndim == 4
+    nS, nY, nX, nC = get_dims(arr.shape, multichannel)
+    y0s, yPad1, yPad2 = get_grid(nY, size, overlap)
+    x0s, xPad1, xPad2 = get_grid(nX, size, overlap)
+
+    # Pad array (as 4D)
+    arr = arr.reshape(nS, nY, nX, nC)
+    arr_pad = np.pad(
+        arr, ((0, 0), (yPad1, yPad2), (xPad1, xPad2), (0, 0)), mode="reflect")
+    if not multichannel:
+        arr_pad = arr_pad[..., 0]
+
     # Extract patches
-    patches = []
-    if arr.ndim == 2:
-        for y0 in y0s:
-            for x0 in x0s:
-                patches.append(arr_pad[y0:y0 + size, x0:x0 + size])
-    if arr.ndim == 3:
-        if multichannel:
-            for y0 in y0s:
-                for x0 in x0s:
-                    patches.append(arr_pad[y0:y0 + size, x0:x0 + size, :])
-        else:
-            for t in range(nS):
-                for y0 in y0s:
-                    for x0 in x0s:
-                        patches.append(arr_pad[t, y0:y0 + size, x0:x0 + size])
-    if arr.ndim == 4:
-        for t in range(nS):
-            for y0 in y0s:
-                for x0 in x0s:
-                    patches.append(arr_pad[t, y0:y0 + size, x0:x0 + size, :])
-            
+    patches = [
+        arr_pad[t, y0:y0 + size, x0:x0 + size]
+        for t in range(nS) for y0 in y0s for x0 in x0s
+        ]
+
     return patches
 
 #%% Function : merge_patches() ------------------------------------------------
 
-@numba.njit(parallel=True)
-def merge_multichannel_numba(
-        patches, patch_edt, size, nY, nX, nC, y0s, x0s, yPad, xPad, yPad1, xPad1):
-    
-    out_y = nY + yPad
-    out_x = nX + xPad
-    arr_sum = np.zeros((out_y, out_x, nC), dtype=np.float64)
-    weight_sum = np.zeros((out_y, out_x, nC), dtype=np.float64)
-    count = 0
-    
-    for i in range(y0s.shape[0]):
-        for j in range(x0s.shape[0]):
-            patch = patches[count]
-            for di in range(size):
-                for dj in range(size):
-                    r = y0s[i] + di
-                    c = x0s[j] + dj
-                    w = patch_edt[di, dj]
-                    for k in range(nC):
-                        arr_sum[r, c, k] += patch[di, dj, k] * w
-                        weight_sum[r, c, k] += w
-            count += 1
+@numba.njit(parallel=True, cache=True)
+def merge_patches_numba(
+        patches, weights, weights_sum, y0s, x0s, yPad1, xPad1, nY, nX):
 
-    merged = np.empty((out_y, out_x, nC), dtype=np.float64)
-    for i in range(out_y):
-        for j in range(out_x):
+    # patches : (nS, nPy, nPx, size, size, nC)
+    # Each (slice, output row) is computed independently by gathering
+    # contributions from all patches covering it (no race condition, so
+    # parallel even for single 2D images). Crop & normalization are done
+    # on the fly, only the final array is allocated.
+
+    nS, nPy, nPx, size, _, nC = patches.shape
+    merged = np.zeros((nS, nY, nX, nC), dtype=np.float32)
+
+    for idx in numba.prange(nS * nY):
+        t, y = idx // nY, idx % nY
+        r = y + yPad1 # row in padded frame
+        for i in range(nPy):
+            di = r - y0s[i]
+            if di < 0 or di >= size:
+                continue
+            for j in range(nPx):
+                c0 = x0s[j] - xPad1 # patch origin in output frame
+                dj0 = max(0, -c0)
+                dj1 = min(size, nX - c0)
+                for dj in range(dj0, dj1):
+                    w = weights[di, dj]
+                    for k in range(nC):
+                        merged[t, y, c0 + dj, k] += patches[t, i, j, di, dj, k] * w
+        for x in range(nX):
+            w = weights_sum[r, x + xPad1]
             for k in range(nC):
-                if weight_sum[i, j, k] != 0:
-                    merged[i, j, k] = arr_sum[i, j, k] / weight_sum[i, j, k]
-                else:
-                    merged[i, j, k] = 0.0
-    
-    return merged[yPad1:yPad1+nY, xPad1:xPad1+nX, :]
+                merged[t, y, x, k] /= w
+
+    return merged
 
 def merge_patches(patches, shape, overlap, multichannel=False):
 
-    def get_patch_edt(size):
-        edt = np.ones((size, size), dtype=np.float64)
-        edt[[0, -1], :] = 0
-        edt[:, [0, -1]] = 0
-        return distance_transform_edt(edt) + 1
+    """
+    Merge patches (from extract_patches()) back into original shape.
 
-    # Get size & dimensions
+    Overlapping regions are blended using a weighted average, weights being
+    the distance to the patch border (center pixels prevail).
+
+    Parameters
+    ----------
+    patches : list of ndarrays
+        List of patches, as returned by extract_patches().
+
+    shape : tuple
+        Shape of the original array.
+
+    overlap : int
+        Overlap between patches (same as in extract_patches()).
+
+    multichannel : bool
+        Define single or multichannel original array.
+
+    Returns
+    -------
+    merged : ndarray
+        Merged array (same shape as original, same dtype as patches).
+
+    """
+
+    # Get dimensions
     size = patches[0].shape[0]
-    step = size - overlap
-
-    if len(shape) == 2:
-        nS, nY, nX, nC = 1, shape[0], shape[1], 1
-    elif len(shape) == 3:
-        if multichannel:
-            nS, nY, nX, nC = 1, shape[0], shape[1], shape[2]
-        else:
-            nS, nY, nX, nC = shape[0], shape[1], shape[2], 1
-    elif len(shape) == 4:
-        nS, nY, nX, nC = shape
-    else:
-        raise ValueError("Unsupported shape dimension.")
-
-    y0s = np.arange(0, nY, step)
-    x0s = np.arange(0, nX, step)
-    yPad = (y0s[-1] + size) - nY
-    xPad = (x0s[-1] + size) - nX
-    yPad1, xPad1 = yPad // 2, xPad // 2
+    multichannel = multichannel or len(shape) == 4
+    nS, nY, nX, nC = get_dims(shape, multichannel)
+    y0s, yPad1, yPad2 = get_grid(nY, size, overlap)
+    x0s, xPad1, xPad2 = get_grid(nX, size, overlap)
 
     # Prepare patches
-    patches_arr = np.array([p.astype(np.float64) for p in patches])
-    if nC == 1:
-        patches_arr = np.expand_dims(patches_arr, -1)
-    patches_arr = patches_arr.reshape(nS, -1, size, size, nC)
+    patches_arr = np.stack(patches).astype(np.float32, copy=False)
+    patches_arr = patches_arr.reshape(
+        nS, len(y0s), len(x0s), size, size, nC)
+
+    # Get weights (shared by all slices & channels)
+    weights = get_weights(size)
+    weights_sum = np.zeros(
+        (nY + yPad1 + yPad2, nX + xPad1 + xPad2), dtype=np.float32)
+    for y0 in y0s:
+        for x0 in x0s:
+            weights_sum[y0:y0 + size, x0:x0 + size] += weights
 
     # Merge patches
-    merged_list = []
-    patch_edt = get_patch_edt(size)
-    for t in range(nS):
-        res = merge_multichannel_numba(
-            patches_arr[t], patch_edt, size, nY, nX, nC, 
-            y0s, x0s, yPad, xPad, yPad1, xPad1
-            )
-        merged_list.append(res)
+    merged = merge_patches_numba(
+        patches_arr, weights, weights_sum, y0s, x0s, yPad1, xPad1, nY, nX)
 
     # Final formatting
-    if len(shape) == 2:
-        merged = merged_list[0][:, :, 0]
-    elif len(shape) == 3:
-        if multichannel:
-            merged = merged_list[0]
-        else:
-            merged = np.stack([m[:, :, 0] for m in merged_list], axis=0)
-    else:
-        merged = np.stack(merged_list, axis=0)
+    merged = merged.reshape(shape)
 
-    return merged.astype(patches[0].dtype)
+    return merged.astype(patches[0].dtype, copy=False)
 
 #%% Execute -------------------------------------------------------------------
 
 if __name__ == "__main__":
     
-    # Imports
+    # Imports -----------------------------------------------------------------
+    
     import time
     import napari
-    import numpy as np
-    from skimage import io
-    from pathlib import Path
-    from skimage.measure import label
-    
-    # -------------------------------------------------------------------------
-    
-    def load_data(paths):
-        data = []
-        for path in paths:
-            data.append(io.imread(path))
-        if len(data) == 1:
-            data = np.stack(data).squeeze()
-        return data
-    
-    def prep_mask(msk):
-        msk_1 = label(msk == 1)
-        msk_2 = label(msk == 2)
-        msk_3 = label(msk == 3)
-        msk_2[msk_2 > 0] += np.max(msk_1)
-        msk_3[msk_3 > 0] += np.max(msk_2)
-        return msk_1 + msk_2 + msk_3
-    
-    # Load --------------------------------------------------------------------
+    from data.load import load_data
+        
+    # Initialize --------------------------------------------------------------
     
     # Paths
     # dataset = "em_mito"
     # dataset = "fluo_tissue"
     # dataset = "fluo_nuclei_instance"
-    # dataset = "fluo_nuclei_semantic"
-    dataset = "sat_roads"
-    data_path = Path.cwd().parent / "_local" / dataset
-    raw_trn_paths = list(data_path.rglob("*raw_trn.tif"))
-    msk_trn_paths = list(data_path.rglob("*msk_trn.tif"))
+    dataset = "fluo_nuclei_semantic"
+    # dataset = "sat_roads"
     
-    # Load data
-    raw_trn = load_data(raw_trn_paths)
-    msk_trn = load_data(msk_trn_paths)
-    if "nuclei_semantic" in dataset:
-        msk_trn = prep_mask(msk_trn)
-        
-    # -------------------------------------------------------------------------
-        
-    idx = 0
-    data = raw_trn
-    # data = raw_trn[..., 0]
-       
-#%% extract_patches() -------------------------------------------------------------
+    # Load
+    X, y = load_data(dataset=dataset, display=False)  
     
     # Parameters
-    size = 32
-    overlap = 16 
+    idx = 0
+    size = 128
+    overlap = 64
     
+    # extract_patches() -------------------------------------------------------
+
     # Initialize
-    if isinstance(data, list):
-        arr = data[idx]
-    else:
-        arr = data
-    
+    X = X[idx] if isinstance(X, list) else X
+
     t0 = time.time()
-    print("extract patches : ", end="", flush=True)
+    print("extract_patches() : ", end="", flush=True)
     
-    patches = extract_patches(arr, size, overlap)
+    patches = extract_patches(X, size, overlap)
     
     t1 = time.time()
     print(f"{t1 - t0:.3f}s")
     
-    # # Display
-    # viewer = napari.Viewer()
-    # viewer.add_image(np.stack(patches))
+    # Display
+    viewer = napari.Viewer()
+    viewer.add_image(np.stack(patches))
     
-#%% merge_patches() -----------------------------------------------------------
+    # merge_patches() ---------------------------------------------------------
         
     # Initialize
-    if isinstance(data, list):
-        arr = data[idx]
-    else:
-        arr = data
-
-    t0 = time.time()
-    print("merge patches : ", end="", flush=True)
+    X = X[idx] if isinstance(X, list) else X
     
-    arr_merged = merge_patches(patches, arr.shape, overlap)
+    t0 = time.time()
+    print("merge_patches() : ", end="", flush=True)
+    
+    merged_patches = merge_patches(patches, X.shape, overlap)
     
     t1 = time.time()
     print(f"{t1 - t0:.3f}s")
-
-    # # Display
-    # viewer = napari.Viewer()
-    # viewer.add_image(np.stack(arr_merged))
+    
+    # Display
+    viewer = napari.Viewer()
+    viewer.add_image(np.stack(merged_patches))

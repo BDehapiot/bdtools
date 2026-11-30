@@ -351,38 +351,41 @@ def process_masks(
 
 if __name__ == "__main__":
     
-    # Imports -----------------------------------------------------------------
-    
+    # Imports
     import time
     import napari
-    from data.load import load_data
-        
-    # Initialize --------------------------------------------------------------
+    from skimage import io
+    from pathlib import Path
     
     # Paths
-    dataset = "em_mito"
+    idx = "all"
+    # dataset = "em_mito"
+    # dataset = "skel_wdisk"
     # dataset = "fluo_tissue"
-    # dataset = "fluo_nuclei_instance"
+    dataset = "fluo_nuclei_instance"
     # dataset = "fluo_nuclei_semantic"
-    # dataset = "sat_roads"
+    data_path = Path.cwd().parent / "_local" / dataset
+    paths = list(data_path.rglob("*msk_trn.tif"))
     
-    # Load
-    X, y = load_data(dataset=dataset, display=False)  
-    
+    # Open data
+    data = []
+    for path in paths:
+        data.append(io.imread(path))
+    if len(data) == 1:
+        data = data[0]
+    if "wdisk" in dataset:
+        data = ~data
     if "nuclei_semantic" in dataset:
-        y1 = label(y == 1)
-        y2 = label(y == 2)
-        y3 = label(y == 3) 
-        y2[y2 > 0] += np.max(y1)
-        y3[y3 > 0] += np.max(y2)
-        y = y1 + y2 + y3
+        data_1 = label(data == 1)
+        data_2 = label(data == 2)
+        data_3 = label(data == 3) 
+        data_2[data_2 > 0] += np.max(data_1)
+        data_3[data_3 > 0] += np.max(data_2)
+        data = data_1 + data_2 + data_3
     if "nuclei" in dataset:
-        y = list(y)
-        
-    # Parameters
-    idx = 0
-    size = 128
-    overlap = 64
+        data = list(data)
+    if isinstance(idx, int):
+        data = data[idx]
     
 #%% get_edt() -----------------------------------------------------------------
     
@@ -393,10 +396,10 @@ if __name__ == "__main__":
     invert = False
     
     # Initialize
-    if isinstance(y, list):
-        arr = y[0]
+    if isinstance(data, list):
+        arr = data[0]
     else:
-        arr = y
+        arr = data
     
     t0 = time.time()
     print("get_edt() : ", end="", flush=True)
