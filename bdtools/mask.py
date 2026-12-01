@@ -10,13 +10,12 @@ from bdtools.conn import lbl_conn
 from bdtools.check import Check
 
 # skimage
-from skimage.measure import label, regionprops
+from skimage.measure import label
 from skimage.morphology import skeletonize
-from skimage.segmentation import find_boundaries
 
 # scipy
+from scipy.ndimage import distance_transform_edt, find_objects
 from scipy.ndimage import label as ndi_label, maximum as ndi_maximum
-from scipy.ndimage import distance_transform_edt, find_objects, center_of_mass
 
 #%% Function : get_edt() ------------------------------------------------------
 
@@ -782,10 +781,10 @@ if __name__ == "__main__":
     # Initialize --------------------------------------------------------------
     
     # Paths
-    dataset = "em_mito"
+    # dataset = "em_mito"
     # dataset = "fluo_tissue"
     # dataset = "fluo_nuclei_instance"
-    # dataset = "fluo_nuclei_semantic"
+    dataset = "fluo_nuclei_semantic"
     # dataset = "sat_roads"
     
     # Load --------------------------------------------------------------------

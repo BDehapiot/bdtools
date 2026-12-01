@@ -13,78 +13,78 @@ from skimage.measure import label
 
 #%% Function : load_data() ----------------------------------------------------
 
-def load_data(dataset="em_mito", display=False):
+# chess_class_map = {
     
-    # Maps --------------------------------------------------------------------
+#     "bis_b" :  0, "bis_w" :  1,
+#     "kin_b" :  2, "kin_w" :  3,
+#     "kni_b" :  4, "knt_w" :  5,
+#     "paw_b" :  6, "paw_w" :  7,
+#     "que_b" :  8, "que_w" :  9,
+#     "roo_b" : 10, "roo_w" : 11,
     
-    # chess_class_map = {
-        
-    #     "bis_b" :  0, "bis_w" :  1,
-    #     "kin_b" :  2, "kin_w" :  3,
-    #     "kni_b" :  4, "knt_w" :  5,
-    #     "paw_b" :  6, "paw_w" :  7,
-    #     "que_b" :  8, "que_w" :  9,
-    #     "roo_b" : 10, "roo_w" : 11,
-        
-    #     }
-    
-    # Nested function(s) ------------------------------------------------------
-    
-    def load_data(paths):
-        data = []
-        for path in paths:
-            data.append(io.imread(path))
-        if len(data) == 1:
-            data = np.stack(data).squeeze()
-        return data
-    
-    def prep_mask(msk):
-        msk_1 = label(msk == 1)
-        msk_2 = label(msk == 2)
-        msk_3 = label(msk == 3)
-        msk_2[msk_2 > 0] += np.max(msk_1)
-        msk_3[msk_3 > 0] += np.max(msk_2)
-        return msk_1 + msk_2 + msk_3
-    
-    # Execute -----------------------------------------------------------------
-    
-    # Paths 
-    root_path = Path("C:\\Users\\bdeha\\Projects\\bdtools\\_local")
-    data_path = root_path / dataset
-    X_paths = list(data_path.glob("*raw_trn.tif"))
-    y_paths = list(data_path.glob("*msk_trn.tif"))
-    
-    # Load data
-    X = load_data(X_paths)
-    if not dataset == "chess_class":
-        y = load_data(y_paths)
-        if dataset == "nuclei_semantic":
-            y = prep_mask(y)
-    else:
-        y = np.repeat(np.arange(12), 25)
-        
-    # Normalize data
-    if dataset in ["sat_roads", "chess_class"]:
-        X = X.astype("float32") / 255
-    else:
-        X = norm_pct(
-            X, pct_low=0.01, pct_high=99.9, sample_fraction=1)
-        
-    # Display
-    if display:
-        vwr = napari.Viewer()
-        if isinstance(X, list):
-            idx = 0
-            vwr.add_image(X[idx], name="X")
-            if not dataset == "chess_class":
-                vwr.add_labels(y[idx], name="y")
-        else:
-            vwr.add_image(X)
-            if not dataset == "chess_class":
-                vwr.add_labels(y, name="y")
-        
-    return X, y
+#     }
 
+def load_data(dataset="em_mito", display=False):
+
+    # Nested function(s) ------------------------------------------------------
+
+    def read_images(paths):
+        data = [io.imread(path) for path in paths]
+        if len(data) == 1:
+            return data[0]
+        return data
+
+    def prep_mask(msk):
+        out = np.zeros_like(msk, dtype=np.int32)
+        offset = 0
+        for val in (1, 2, 3):
+            lbl = label(msk == val)
+            lbl[lbl > 0] += offset
+            out += lbl
+            offset = out.max()
+        return out
+
+    def first(data):
+        return data[0] if isinstance(data, list) else data
+
+    # Execute -----------------------------------------------------------------
+
+    X, y = None, None
+
+    # Paths
+    root_path = Path(r"C:\Users\bdeha\Projects\bdtools\_local")
+    data_path = root_path / dataset
+    X_paths = sorted(data_path.glob("*raw_trn.tif"))
+    y_paths = sorted(data_path.glob("*msk_trn.tif"))
+
+    # Load X data
+    if X_paths:
+        X = read_images(X_paths)
+        if dataset in ["sat_roads", "chess_class"]:
+            if isinstance(X, list):
+                X = [x.astype("float32") / 255 for x in X]
+            else:
+                X = X.astype("float32") / 255
+        else:
+            X = norm_pct(X, pct_low=0.01, pct_high=99.9, sample_fraction=1)
+
+    # Load y data
+    if dataset == "chess_class":
+        y = np.repeat(np.arange(12), 25)  # class labels, no mask files
+    elif y_paths:
+        y = read_images(y_paths)
+        if dataset == "nuclei_semantic":
+            y = [prep_mask(m) for m in y] if isinstance(y, list) else prep_mask(y)
+
+    # Display
+    if display and (X is not None or y is not None):
+        vwr = napari.Viewer()
+        if X is not None:
+            vwr.add_image(first(X), name="X")
+        if y is not None and dataset != "chess_class":
+            vwr.add_labels(first(y), name="y")
+
+    return X, y
 
 #%% Execute -------------------------------------------------------------------
 
@@ -94,17 +94,13 @@ if __name__ == "__main__":
     display = 1
 
     # Paths
+    dataset = "skel_wdisk"
     # dataset = "em_mito"
     # dataset = "fluo_tissue"
     # dataset = "fluo_nuclei_instance"
     # dataset = "fluo_nuclei_semantic"
     # dataset = "sat_roads"
-    dataset = "chess_class"
+    # dataset = "chess_class"
     
     # Load data
     X, y = load_data(dataset, display=display)
-
-    
-
-    
-    
