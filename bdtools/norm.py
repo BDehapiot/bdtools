@@ -179,3 +179,77 @@ def norm_pct(
                arr[i] /= (pHigh - pLow)
     
     return arr
+
+#%% Execute -------------------------------------------------------------------
+
+if __name__ == "__main__":
+    
+    # Imports -----------------------------------------------------------------
+    
+    import time
+    import napari
+    from data.load import load_data
+        
+    # Initialize --------------------------------------------------------------
+    
+    # Paths
+    dataset = "em_mito"
+    # dataset = "fluo_tissue"
+    # dataset = "fluo_nuclei_instance"
+    # dataset = "fluo_nuclei_semantic"
+    # dataset = "sat_roads"
+    
+    # Load --------------------------------------------------------------------
+        
+    X, _ = load_data(dataset=dataset, display=False)
+    
+    if isinstance(X, list):
+        X = X[0]
+    if "em_mito" in dataset:
+        is3D = True
+    else:
+        is3D = False
+    
+    # norm_gcn() --------------------------------------------------------------
+        
+    norm_gcn_params = {
+        "sample_fraction" : 1,
+        "mask"            : None,
+        }
+            
+    t0 = time.time()
+    print("norm_gcn() : ", end="", flush=True)
+    
+    output = norm_gcn(X, **norm_gcn_params)
+    
+    t1 = time.time()
+    print(f"{t1 - t0:.3f}s")
+    
+    print(
+        f"min {np.min(X):.2f} | {np.min(output):.2f}\n"
+        f"avg {np.mean(X):.2f} | {np.mean(output):.2f}\n"
+        f"max {np.max(X):.2f} | {np.max(output):.2f}\n"
+        )
+    
+    # norm_pct() --------------------------------------------------------------
+        
+    norm_pct_params = {
+        "pct_low"         : 0.01,
+        "pct_high"        : 99.99,
+        "sample_fraction" : 1,
+        "mask"            : None,
+        }
+            
+    t0 = time.time()
+    print("norm_pct() : ", end="", flush=True)
+    
+    output = norm_pct(X, **norm_pct_params)
+    
+    t1 = time.time()
+    print(f"{t1 - t0:.3f}s")
+    
+    print(
+        f"min {np.min(X):.2f} | {np.min(output):.2f}\n"
+        f"avg {np.mean(X):.2f} | {np.mean(output):.2f}\n"
+        f"max {np.max(X):.2f} | {np.max(output):.2f}\n"
+        )
