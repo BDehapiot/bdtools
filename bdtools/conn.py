@@ -266,6 +266,7 @@ if __name__ == "__main__":
     # Display -----------------------------------------------------------------
         
     max_int = np.max(output)
+    
     vwr = napari.Viewer()
     vwr.add_labels(y, opacity=0.5, visible=0)
     vwr.add_image(
