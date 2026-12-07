@@ -210,7 +210,7 @@ if __name__ == "__main__":
     
     import time
     import napari
-    from data.load import load_data
+    from bdtools.data.load import load_data
         
     # Initialize --------------------------------------------------------------
     

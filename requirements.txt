@@ -3,3 +3,4 @@ scipy
 scikit-image
 joblib
 numba
+albumentations

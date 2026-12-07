@@ -291,16 +291,16 @@ if __name__ == "__main__":
     
     import time
     import napari
-    from data.load import load_data
+    from bdtools.data.load import load_data
     from bdtools.mask import process_masks
     from skimage.transform import downscale_local_mean
     
     # Initialize --------------------------------------------------------------
     
     # Paths
-    dataset = "em_mito"
+    # dataset = "em_mito"
     # dataset = "fluo_tissue"
-    # dataset = "fluo_nuclei_instance"
+    dataset = "fluo_nuclei_instance"
     # dataset = "fluo_nuclei_semantic"
     # dataset = "sat_roads"
     # dataset = "chess_class"

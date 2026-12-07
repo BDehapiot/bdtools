@@ -45,9 +45,8 @@ parameters = {
     "regularizer"        : 0.001,
     "dropout"            : 0.5,
     
-    # # aec
-    # "filters"            : [16, 32],
-    # "latent_size"        : 128,
+    # aec (+ "filters")
+    "latent_size"        : 128,
     
     # Prepare -----------------------------------------------------------------
     
@@ -111,7 +110,7 @@ parameters = {
 
 """
     
-#%% Class(Model) ---------------------------------------------------------------
+#%% Class(Model) --------------------------------------------------------------
 
 class Model:
     
@@ -122,7 +121,7 @@ class Model:
         # Run
         self.initialize()
 
-#%% Class(Model) function(s) ---------------------------------------------------
+#%% Class(Model) function(s) --------------------------------------------------
 
     def get_parameters(self):
         for key, val in self.parameters.items():
@@ -139,7 +138,7 @@ class Model:
             print(f"({self.model_path.name}) : load weights ")
             self.model.load_weights(self.weights_path)
         
-#%% Class(Model) initialize() --------------------------------------------------
+#%% Class(Model) initialize() -------------------------------------------------
 
     def initialize(self):
         
@@ -370,16 +369,25 @@ class Model:
 
 if __name__ == "__main__":
     
-    from bdtools.test import load_data
-    from skimage.transform import downscale_local_mean, resize
+    # Imports -----------------------------------------------------------------
+    
+    import time
+    import napari
+    from bdtools.data.load import load_data
+    from bdtools.mask import process_masks
+    from skimage.transform import downscale_local_mean
+    
+    # Initialize --------------------------------------------------------------
     
     # Paths
     # dataset = "em_mito"
     # dataset = "fluo_tissue"
-    # dataset = "fluo_nuclei_instance"
+    dataset = "fluo_nuclei_instance"
     # dataset = "fluo_nuclei_semantic"
     # dataset = "sat_roads"
-    dataset = "chess_class"
+    # dataset = "chess_class"
+    
+    # Load --------------------------------------------------------------------
     
     # Load data
     X, y = load_data(dataset)
@@ -387,7 +395,16 @@ if __name__ == "__main__":
     # Downscale (optional)
     if dataset == "chess_class":
         X = downscale_local_mean(X, (1, 4, 4, 1))
-    
+
+    # Adjust parameters (default parameters are set for chess_class)
+    if dataset != "chess_class":
+        arr = X[0] if isinstance(X, list) else X
+        n_channels = arr.shape[-1] if arr.ndim == 4 else 1
+        parameters["model_type"]  = "sm"
+        parameters["input_shape"] = (None, None, n_channels)
+        parameters["loss"]        = "mse"
+        parameters["metric"]      = "mae"
+
 #%% train() -------------------------------------------------------------------
     
     model = Model(parameters=parameters, model_path=None)

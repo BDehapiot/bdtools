@@ -353,7 +353,7 @@ if __name__ == "__main__":
     
     import time
     import napari
-    from data.create import random_objects
+    from bdtools.data.create import random_objects
 
     # random_objects() --------------------------------------------------------
     

@@ -657,7 +657,8 @@ def process_masks(
     # Initialize --------------------------------------------------------------
 
     nthreads = os.cpu_count() or 1
-    arrs = arr if isinstance(arr, list) else [arr]
+    islist = isinstance(arr, list)
+    arrs = arr if islist else [arr]
 
     # Nested function(s) ------------------------------------------------------
 
@@ -728,7 +729,7 @@ def process_masks(
         if method == "outlines":
             return get_outlines(arr)
         if method == "interfaces":
-            return lbl_conn(arr, conn=2) > 1
+            return lbl_conn(arr, conn=2, is3D=is3D) > 1
         if method == "centroids":
             return get_centroids(arr)
 
@@ -737,7 +738,7 @@ def process_masks(
     # Pixel-wise method (no splitting needed)
     if method == "binary":
         prcs = [arr > 0 for arr in arrs]
-        return prcs if isinstance(arr, list) else prcs[0]
+        return prcs if islist else prcs[0]
 
     # Allocate outputs
     dtype = "float32" if method == "edt" else bool
@@ -766,7 +767,7 @@ def process_masks(
     for i in vols:
         prcs[i][...] = _process(arrs[i], parallel=parallel)
 
-    return prcs if isinstance(arr, list) else prcs[0]
+    return prcs if islist else prcs[0]
 
 #%% Execute -------------------------------------------------------------------
 
@@ -776,7 +777,7 @@ if __name__ == "__main__":
     
     import time
     import napari
-    from data.load import load_data
+    from bdtools.data.load import load_data
         
     # Initialize --------------------------------------------------------------
     
@@ -791,38 +792,39 @@ if __name__ == "__main__":
     
     X, y = load_data(dataset=dataset, display=False)  
     
-    if "nuclei_semantic" in dataset:
-        y1 = label(y == 1)
-        y2 = label(y == 2)
-        y3 = label(y == 3) 
-        y2[y2 > 0] += np.max(y1)
-        y3[y3 > 0] += np.max(y2)
-        y = y1 + y2 + y3
-    if "nuclei" in dataset:
-        y = list(y)
+    # if "nuclei_semantic" in dataset:
+    #     y1 = label(y == 1)
+    #     y2 = label(y == 2)
+    #     y3 = label(y == 3) 
+    #     y2[y2 > 0] += np.max(y1)
+    #     y3[y3 > 0] += np.max(y2)
+    #     y = y1 + y2 + y3
+    # if "nuclei" in dataset:
+    #     y = list(y)
+    
     if "em_mito" in dataset:
         is3D = True
     else:
         is3D = False
-        
+                
     # get_edt() ---------------------------------------------------------------
     
-    get_edt_params = {
-        "is3D"      : is3D,
-        "reference" : "outlines",
-        "mode"      : "foreground", 
-        "normalize" : "object",
-        "invert"    : False,
-        "parallel"  : True,
-        }
+    # get_edt_params = {
+    #     "is3D"      : is3D,
+    #     "reference" : "outlines",
+    #     "mode"      : "foreground", 
+    #     "normalize" : "object",
+    #     "invert"    : False,
+    #     "parallel"  : True,
+    #     }
                
-    t0 = time.time()
-    print("get_edt() : ", end="", flush=True)
+    # t0 = time.time()
+    # print("get_edt() : ", end="", flush=True)
     
-    output = get_edt(y, **get_edt_params)
+    # output = get_edt(y, **get_edt_params)
     
-    t1 = time.time()
-    print(f"{t1 - t0:.3f}s")
+    # t1 = time.time()
+    # print(f"{t1 - t0:.3f}s")
         
     # get_skeletons() ---------------------------------------------------------
         
@@ -841,20 +843,20 @@ if __name__ == "__main__":
        
     # process_mask() ----------------------------------------------------------
     
-    # process_masks_params = {
-    #     "method"         : "skeletons",
-    #     "is3D"           : True,
-    #     "edt_parameters" : None,
-    #     "parallel"       : True,
-    #     }
+    process_masks_params = {
+        "method"         : "skeletons",
+        "is3D"           : is3D,
+        "edt_parameters" : None,
+        "parallel"       : True,
+        }
     
-    # t0 = time.time()
-    # print("process_mask() : ", end="", flush=True)
+    t0 = time.time()
+    print("process_mask() : ", end="", flush=True)
     
-    # output = process_masks(y, **process_masks_params)
+    output = process_masks(y, **process_masks_params)
     
-    # t1 = time.time()
-    # print(f"{t1 - t0:.3f}s")
+    t1 = time.time()
+    print(f"{t1 - t0:.3f}s")
         
     # Display -----------------------------------------------------------------
     

@@ -24,7 +24,12 @@ from skimage.measure import label
     
 #     }
 
-def load_data(dataset="em_mito", display=False):
+"""
+- split : "trn" or "val", selects *_trn.tif or *_val.tif files
+  returns X, y = None, None if no files are found for the split
+"""
+
+def load_data(dataset="em_mito", split="trn", display=False):
 
     # Nested function(s) ------------------------------------------------------
 
@@ -35,6 +40,16 @@ def load_data(dataset="em_mito", display=False):
         return data
 
     def prep_mask(msk):
+
+        # Stack of independent 2D images : label each image separately
+        if msk.ndim == 3:
+            out = [prep_mask(m) for m in msk]
+            offset = 0
+            for o in out: # unique labels across the stack
+                o[o > 0] += offset
+                offset = max(offset, o.max())
+            return np.stack(out)
+
         out = np.zeros_like(msk, dtype=np.int32)
         offset = 0
         for val in (1, 2, 3):
@@ -54,8 +69,8 @@ def load_data(dataset="em_mito", display=False):
     # Paths
     root_path = Path(r"C:\Users\bdeha\Projects\bdtools\_local")
     data_path = root_path / dataset
-    X_paths = sorted(data_path.glob("*raw_trn.tif"))
-    y_paths = sorted(data_path.glob("*msk_trn.tif"))
+    X_paths = sorted(data_path.glob(f"*raw_{split}.tif"))
+    y_paths = sorted(data_path.glob(f"*msk_{split}.tif"))
 
     # Load X data
     if X_paths:
@@ -70,10 +85,11 @@ def load_data(dataset="em_mito", display=False):
 
     # Load y data
     if dataset == "chess_class":
-        y = np.repeat(np.arange(12), 25)  # class labels, no mask files
+        if X is not None:
+            y = np.repeat(np.arange(12), 25)  # class labels, no mask files
     elif y_paths:
         y = read_images(y_paths)
-        if dataset == "nuclei_semantic":
+        if dataset == "fluo_nuclei_semantic":
             y = [prep_mask(m) for m in y] if isinstance(y, list) else prep_mask(y)
 
     # Display
@@ -103,4 +119,4 @@ if __name__ == "__main__":
     # dataset = "chess_class"
     
     # Load data
-    X, y = load_data(dataset, display=display)
+    X, y = load_data(dataset, split="trn", display=display)
